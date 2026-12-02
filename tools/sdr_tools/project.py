@@ -63,10 +63,11 @@ def source_configuration(side):
     return result
 
 
-def adapted_tree(side, sps=None, uri=None, jam3=False):
+def adapted_tree(side, sps=None, uri=None, jam3=False, *, gain=None):
     path, tree = receiver_tree(side)
     config = source_configuration(side)
-    counts = {"decoders": 0, "source": 0, "jam3": 0}
+    gain_overrides = {"set_gain_mode": "manual", "set_gain": gain}
+    counts = {"decoders": 0, "source": 0, "jam3": 0, "gain": 0}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             if sps is not None and any(isinstance(t, ast.Name) and t.id == "sps" for t in node.targets):
@@ -91,9 +92,16 @@ def adapted_tree(side, sps=None, uri=None, jam3=False):
                 if uri is not None:
                     node.args[0] = ast.Constant(uri)
                 counts["source"] += 1
+            elif (gain is not None and name in gain_overrides
+                  and isinstance(node.func.value, ast.Attribute)
+                  and node.func.value.attr == "iio_fmcomms2_source_0"
+                  and isinstance(node.args[0], ast.Constant) and node.args[0].value == 0):
+                node.args[1] = ast.Constant(gain_overrides[name])
+                counts["gain"] += 1
             elif name == "pub_sink":
                 # Six shared arguments cover GNU Radio 3.10.1 and newer.
                 node.args = node.args[:6]
-    if counts["decoders"] != 3 or counts["source"] != 1 or (jam3 and counts["jam3"] != 2):
+    if (counts["decoders"] != 3 or counts["source"] != 1 or (jam3 and counts["jam3"] != 2)
+            or (gain is not None and counts["gain"] != 2)):
         raise ValueError("project flowgraph structure changed; review the small adapter before launching")
     return path, ast.fix_missing_locations(tree)

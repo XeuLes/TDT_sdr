@@ -111,8 +111,8 @@ class GFSK_RX_RED(gr.top_block, Qt.QWidget):
         self.iio_fmcomms2_source_0.set_frequency(432600000)
         self.iio_fmcomms2_source_0.set_samplerate((samp_rate*2))
         if True:
-            self.iio_fmcomms2_source_0.set_gain_mode(0, 'slow_attack')
-            self.iio_fmcomms2_source_0.set_gain(0, 64)
+            self.iio_fmcomms2_source_0.set_gain_mode(0, 'manual')
+            self.iio_fmcomms2_source_0.set_gain(0, 30)
         if False:
             self.iio_fmcomms2_source_0.set_gain_mode(1, 'slow_attack')
             self.iio_fmcomms2_source_0.set_gain(1, 64)
@@ -221,4 +221,6 @@ def main(top_block_cls=GFSK_RX_RED, options=None):
     qapp.exec_()
 
 if __name__ == '__main__':
-    main()
+    from dashboard.flowgraph import main as monitored_main
+
+    raise SystemExit(monitored_main(['red'], module=sys.modules[__name__]))

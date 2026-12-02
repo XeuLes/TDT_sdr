@@ -2,8 +2,10 @@
 
 from contextlib import ExitStack
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
 from threading import RLock
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from labtx import __main__ as lab
+from labtx.device import probe_device
 
 from apps.lab_tx import radio_tx_dashboard as web
 
@@ -21,6 +24,13 @@ DEVICES = dict(zip(lab.ROLES, (INFO_URI, JAM_URI)))
 
 
 class VerifyDevicesTest(unittest.TestCase):
+    def test_empty_serial_falls_back_to_neighbour_mac(self):
+        with patch("labtx.device.subprocess.run", side_effect=[
+            SimpleNamespace(stdout="\thw_serial: \n\tfw_version: v0.39-dirty\n"),
+            SimpleNamespace(stdout="192.168.1.101 dev enp4s0 lladdr 02:11:22:33:44:01 REACHABLE\n"),
+        ]):
+            self.assertEqual(probe_device(INFO_URI), "mac:02:11:22:33:44:01")
+
     def test_same_board_different_address_is_refused(self):
         probe = Mock(side_effect=lambda uri, **_: "serial:duplicate")
         with self.assertRaisesRegex(RuntimeError, "独立序列号"):
@@ -112,6 +122,77 @@ class PreviewTest(unittest.TestCase):
             delegated_post.assert_not_called()
             hardware.assert_not_called()
             transmit.return_value.__enter__.return_value.acquire.assert_not_called()
+
+
+class LauncherProcessGuardTest(unittest.TestCase):
+    @unittest.skipUnless(Path("/opt/ros/humble/setup.bash").is_file(), "requires the ROS 2 Humble launcher environment")
+    def test_detects_session_worker_without_matching_own_helper_shell(self):
+        with TemporaryDirectory() as directory:
+            launcher = Path(directory) / "start_dual_tx.sh"
+            launcher.write_text(
+                'source "$1"\nrm_radio_residual_pids start_dual_tx.sh rm_interference_tx_node\n',
+                encoding="utf-8",
+            )
+            env = dict(os.environ, RMSDR_LABTX_SESSION=Path(directory).name,
+                       LAB_TX_CONFIG=str(lab.PACKAGE / "config.yaml"))
+            worker = subprocess.Popen(["bash", "-c", "exec -a rm_interference_tx_node sleep 10"], env=env)
+            try:
+                result = subprocess.run(
+                    ["bash", str(launcher), str(lab.VENDOR / "apps/lab_tx/env.sh")],
+                    env=env, capture_output=True, text=True, check=True, timeout=5,
+                )
+                self.assertEqual(result.stdout.split(), [str(worker.pid)])
+            finally:
+                worker.terminate()
+                worker.wait(timeout=3)
+
+
+class PinyTxProfileTest(unittest.TestCase):
+    def test_dual_plans_keep_nominal_centers_and_use_piny_hardware_settings(self):
+        for side, lo_hz, sign in (("red", 433_600_000, -1), ("blue", 433_520_000, 1)):
+            for level, (jam_offset_hz, bandwidth_hz) in enumerate(
+                ((1_400_000, 940_000), (1_100_000, 860_000), (800_000, 250_000)), start=1
+            ):
+                with self.subTest(side=side, level=level):
+                    state = web.default_state()
+                    state.update(side=side, level=level)
+                    for device in state["four_sdr"].values():
+                        device["sample_rate"] = 1_000_000
+                    pair = web.build_dual_plans(state)
+                    for wave, offset_hz, bw_hz in (
+                        ("broadcast", sign * 400_000, 540_000),
+                        ("interference", sign * jam_offset_hz, bandwidth_hz),
+                    ):
+                        plan = pair[wave]
+                        rf = plan["rf"]
+                        self.assertEqual(rf["tx_lo_hz"], lo_hz)
+                        self.assertEqual(rf["tx_rf_bandwidth_hz"], 4_000_000)
+                        self.assertEqual(rf["baseband_offset_hz"], offset_hz)
+                        self.assertEqual(rf["center_hz"], lo_hz + offset_hz)
+                        self.assertEqual(rf["bandwidth_hz"], bw_hz)
+                        self.assertEqual(plan["modulation"]["sample_rate"], 4_000_000)
+                        self.assertEqual(plan["modulation"]["sps"], 188)
+                        args, setters = web._generated_tx_ros_args(plan, DEVICES[f"{wave}_tx"])
+                        self.assertIn("sample_rate:=4000000.0", args)
+                        self.assertEqual(json.loads(setters)["center_f"], lo_hz + offset_hz)
+                        self.assertEqual(json.loads(setters)["BW_ganrao"], bw_hz)
+
+    def test_iio_preinit_uses_lo_and_full_hardware_bandwidth(self):
+        state = web.default_state()
+        state.update(side="blue", wave="interference", level=3)
+        device = {"uri": JAM_URI, "rf_port": "A", "sample_rate": 1_000_000, "attenuation_db": 60}
+        state["tx"].update(device)
+        plan = web.build_plan(state)
+        completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with (
+            patch.dict(os.environ, {"RM_RADIO_IIO_PREINIT": "true"}),
+            patch.object(web.subprocess, "run", return_value=completed) as run,
+        ):
+            web._preinit_tx(plan, state)
+            web._preinit_role_tx(plan, device)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertIn(f"init_ad9361_tx {JAM_URI} 433520000 4000000 60.0 A 4000000 strict", call.args[0][-1])
 
 
 class DualStartTest(unittest.TestCase):

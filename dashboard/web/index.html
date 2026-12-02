@@ -10,12 +10,12 @@
     <header class="app-header">
       <div class="brand">
         <h1>比赛接收台</h1>
-        <p id="summary">等待 E200 接收遥测…</p>
+        <p id="summary">本机接收端口 · ZeroMQ</p>
       </div>
-      <div class="live-control" role="group" aria-label="启动接收流图">
+      <div class="live-control" role="group" aria-label="显示阵营">
         <button id="rxRedBtn" type="button" aria-pressed="false" disabled>红方</button>
         <button id="rxBlueBtn" type="button" aria-pressed="false" disabled>蓝方</button>
-        <span id="rxControlState" class="muted">等待选择阵营</span>
+        <span id="rxControlState" class="muted">等待接收流图</span>
       </div>
       <div id="radarPerformanceGrid" class="header-rates" aria-label="关键帧率"></div>
       <div class="header-badges">
@@ -230,6 +230,6 @@
       <div id="sdrCheckFields" class="kv"></div>
     </dialog>
 
-    <script src="/app.js?v=original-rx"></script>
+    <script src="/app.js?v=manual-rx"></script>
   </body>
 </html>

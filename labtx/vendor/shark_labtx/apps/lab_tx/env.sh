@@ -34,7 +34,6 @@ export AUTO_RX_INTERFERENCE_LEVEL=false
 
 export RM_RADIO_SIDE="${RM_RADIO_SIDE:-$(yaml_get radio.side red)}"
 export INTERFERENCE_LEVEL="${INTERFERENCE_LEVEL:-$(yaml_get radio.interference_level 1)}"
-export RM_RADIO_SAMPLE_RATE="${RM_RADIO_SAMPLE_RATE:-$(yaml_get radio.sample_rate 1000000)}"
 export RM_RADIO_IIO_PREINIT="${RM_RADIO_IIO_PREINIT:-true}"
 export RX_URI="${RX_URI:-$(yaml_get devices.rx1_uri ip:192.168.9.110)}"
 export RX1_URI="${RX1_URI:-$(yaml_get devices.rx1_uri ip:192.168.9.110)}"
@@ -91,6 +90,8 @@ if [[ -f "$RM_RADIO_WS/install/setup.bash" ]]; then
 fi
 set -u
 export PYTHONPATH="$RM_RADIO_WS/src/rm_radio_ros:$RM_RADIO_WS:${PYTHONPATH:-}"
+RM_RADIO_SAMPLE_RATE="$(python3 -c 'from rm_radio_ros.core.radio_config import GFSK_TX_FLOWGRAPH_SAMPLE_RATE; print(GFSK_TX_FLOWGRAPH_SAMPLE_RATE)')"
+export RM_RADIO_SAMPLE_RATE
 
 case "${RM_RADIO_SIDE,,}" in
   red|blue) ;;
@@ -176,9 +177,12 @@ rm_radio_residual_pids() {
     ancestors+="$next_ancestor "
     ancestor="$next_ancestor"
   done
-  local needles
+  local needles processes candidates
   printf -v needles '%s\n' "$@"
-  ps -eo pid=,cmd= 2>/dev/null | NEEDLES="$needles" awk -v ancestors="$ancestors" '
+  # Take the snapshot before creating any helper shells that would inherit
+  # the launcher's command line and be mistaken for another TX process.
+  processes="$(exec ps -eo pid=,cmd= 2>/dev/null)" || return
+  candidates="$(NEEDLES="$needles" awk -v ancestors="$ancestors" '
     BEGIN {
       n = split(ENVIRON["NEEDLES"], pats, "\n")
     }
@@ -192,12 +196,15 @@ rm_radio_residual_pids() {
         if (pats[i] != "" && index(cmd, pats[i]) > 0) { print pid; break }
       }
     }
-  ' | while IFS= read -r pid; do
+  ' <<< "$processes")"
+  [[ -n "$candidates" ]] || return 0
+  local pid
+  while IFS= read -r pid; do
     if { tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null |
         grep -Fxq "RMSDR_LABTX_SESSION=$RMSDR_LABTX_SESSION"; then
       printf '%s\n' "$pid"
     fi
-  done
+  done <<< "$candidates"
 }
 
 # 启动前检查残留：发现同类进程则打印并（默认）拒绝启动。

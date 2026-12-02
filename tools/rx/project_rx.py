@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch the existing project RX graph; adapt SPS/URI/jam3 in memory only."""
+"""Launch the existing project RX graph with optional in-memory overrides."""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ def main(argv=None):
     parser.add_argument("--side", choices=("red", "blue"), default="red")
     parser.add_argument("--sps", type=int, choices=(47, 52), help="47 official profile; 52 validated field recordings")
     parser.add_argument("--uri", help="override the existing receiver IIO URI")
+    parser.add_argument("--gain", type=int, metavar="DB", help="set fixed manual gain for RX1")
     parser.add_argument("--jam3", action="store_true", help="retune the second existing jam branch from jam2 to jam3")
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args(argv)
@@ -29,7 +30,9 @@ def main(argv=None):
                        "channels": {name: {"offset_hz": config["channels"][name]["offset_hz"],
                                             "zmq_port": port}
                                     for name, port in zip(active, (5555, 6666, 6667))}}
-        path, tree = adapted_tree(args.side, args.sps, args.uri, args.jam3)
+        if args.gain is not None:
+            description["rx1_gain"] = {"mode": "manual", "db": args.gain}
+        path, tree = adapted_tree(args.side, args.sps, args.uri, args.jam3, gain=args.gain)
         print(json.dumps(description, indent=2), flush=True)
         if args.describe:
             return 0

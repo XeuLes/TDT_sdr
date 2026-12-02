@@ -5,7 +5,7 @@ REFERENCE_RATE = 1_000_000
 REFERENCE_SPS = 47
 TX_SPS = 94
 BT = .35
-AMPLITUDE = .2
+AMPLITUDE = 0.95
 PERIOD_SAMPLES = 600_000  # 300 ms: 140 * 3 bytes is divisible by 15.
 TICK_SAMPLES = 200_000
 PROJECT_LO = {"red": 432_600_000, "blue": 434_520_000}
@@ -30,15 +30,23 @@ def select_waves(waves):
     return sorted(selected, key=lambda w: list(WAVES).index(w))
 
 
-def official_description(side, waves):
+def baseband_offset(side, wave, lo_hz):
+    offset = WAVES[wave][side] - lo_hz
+    if 2 * abs(offset) + WAVES[wave]["bandwidth"] > SAMPLE_RATE:
+        raise ValueError(f"{wave} does not fit inside the {SAMPLE_RATE} Hz TX sample rate at LO {lo_hz} Hz")
+    return offset
+
+
+def official_description(side, waves, *, lo_hz=None):
     selected = select_waves(waves)
     strongest = max(WAVES[w]["power_dbm"] for w in selected)
+    lo_hz = PROJECT_LO[side] if lo_hz is None else lo_hz
     return {"profile": "RMUC 2026 V2.2.0 / communication V2.0.0", "side": side,
             "sample_rate_hz": SAMPLE_RATE, "tx_sps": TX_SPS, "rx_sps": REFERENCE_SPS,
             "bit_duration_us": 47, "bt": BT, "gaussian_span_symbols": 4,
-            "tx_lo_hz": PROJECT_LO[side], "period_seconds": .3,
+            "tx_lo_hz": lo_hz, "period_seconds": .3,
             "waves": [{"wave": w, "rf_center_hz": WAVES[w][side],
-                       "baseband_center_hz": WAVES[w][side] - PROJECT_LO[side],
+                       "baseband_center_hz": baseband_offset(side, w, lo_hz),
                        "nominal_bandwidth_hz": WAVES[w]["bandwidth"],
                        "sensitivity_at_1m": WAVES[w]["sensitivity"],
                        "sensitivity_at_tx_rate": WAVES[w]["sensitivity"] / 2,

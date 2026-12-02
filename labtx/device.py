@@ -17,7 +17,7 @@ def probe_device(uri, *, required=True):
         if required:
             raise RuntimeError(f"Cannot open IIO context {uri}: {exc}") from exc
         return None
-    match = re.search(r"^\s*(?:hw_serial|hw-serial|serial):\s*(\S+)", result.stdout, re.MULTILINE | re.IGNORECASE)
+    match = re.search(r"^[ \t]*(?:hw_serial|hw-serial|serial):[ \t]*(\S+)", result.stdout, re.MULTILINE | re.IGNORECASE)
     if match and match[1].lower().strip("0") not in ("", "unknown", "none"):
         return f"serial:{match[1].lower()}"
     if uri.startswith("ip:"):

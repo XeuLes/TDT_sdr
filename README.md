@@ -226,7 +226,7 @@ zsh blue.sh   # 蓝方
 
 启动脚本默认检查当前用户的 `~/miniconda3`，存在时激活 `sdr` 环境；可通过 `CONDA_ROOT`、`CONDA_ENV_NAME`、`PYTHON_BIN` 覆盖。也可以分别在 GNU Radio 和 ROS 2 环境的终端中运行 `python3 GFSK_RX_RED.py`（蓝方为 `GFSK2_RX_BLUE.py`）和 `ros2 run radio_recive radio_recive_node`。
 
-网页接收台用 `python3 -m dashboard` 启动。它启动 `radio_recive_node` 后等待选边，在网页点击「红方」或「蓝方」时打开对应原流图。见 [Dashboard 用法](dashboard/README.md)。
+网页接收台用 `python3 -m dashboard` 启动。请在同一台主机手动运行接收流图，连接后网页显示「监听中」。「红方」和「蓝方」按钮选择显示阵营。见 [Dashboard 用法](dashboard/README.md)。
 
 ## 无信号源联调
 

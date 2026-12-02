@@ -68,39 +68,31 @@ class DashboardState:
         self.telemetry = {}
         self.inputs = {}
         self.receiver = None
+        self.connected_frame_ports = set()
         self.error = None
 
     def feed(self, port, data, stamp=None):
         with self.lock:
-            if self.receiver is not None and not self.telemetry.get("spectra", {}).get("raw"):
-                return
             self.channels[port].feed(data, time.time() if stamp is None else stamp)
 
     def update_rx(self, telemetry):
         with self.lock:
-            if self.receiver is not None:
-                pid = self.receiver["pid"]
-                if not pid or telemetry.get("rx", {}).get("pid") != pid:
-                    return
             old = self.telemetry.get("run_id")
             if old and old != telemetry["run_id"]:
                 # SPS/side and the branch at 6667 can change when RX restarts.
                 self.channels = {port: Channel(port) for port in FRAME_PORTS}
             self.telemetry = telemetry
 
-    def set_receiver(self, side, status, pid=None, *, error=None, reset=False):
+    def set_receiver(self, side, status):
         with self.lock:
-            self.receiver = {"side": side, "status": status, "pid": pid, "error": error}
-            if reset:
-                self.telemetry = {}
-                self.channels = {port: Channel(port) for port in FRAME_PORTS}
+            self.receiver = {"side": side, "status": status}
 
-    def has_live_iq(self, pid, side):
+    def set_frame_connection(self, port, connected):
         with self.lock:
-            rx = self.telemetry.get("rx", {})
-            raw = self.telemetry.get("spectra", {}).get("raw", {})
-            return (rx.get("pid") == pid and rx.get("side") == side and
-                    time.time() - raw.get("stamp", 0) < 2)
+            if connected:
+                self.connected_frame_ports.add(port)
+            else:
+                self.connected_frame_ports.discard(port)
 
     def update_input(self, source, report):
         report = normalize_report(source, report)
@@ -116,7 +108,8 @@ class DashboardState:
             now = time.time()
             channels = {key: receiver.snapshot(now) for key, receiver in self.channels.items()}
             return {"stamp": now, "channels": channels, "telemetry": self.telemetry,
-                    "inputs": self.inputs.copy(), "receiver": self.receiver, "error": self.error}
+                    "inputs": self.inputs.copy(), "receiver": self.receiver,
+                    "listening": bool(self.connected_frame_ports), "error": self.error}
 
 
 class Subscriber:
@@ -137,34 +130,45 @@ class Subscriber:
         self.worker.join(1)
 
     def _run(self):
+        from zmq.utils.monitor import recv_monitor_message
+
         zmq = self.zmq
         with zmq.Context() as context:
             poll = zmq.Poller()
             ports = {}
-            for port in (None, *FRAME_PORTS):
-                socket = context.socket(zmq.SUB)
-                socket.setsockopt(zmq.LINGER, 0)
-                socket.setsockopt(zmq.SUBSCRIBE, b"")
-                if port is None:
-                    socket.setsockopt(zmq.CONFLATE, 1)
-                socket.connect(TELEMETRY_ENDPOINT if port is None else f"tcp://127.0.0.1:{port}")
-                ports[socket] = port
-                poll.register(socket, zmq.POLLIN)
+            monitors = {}
             try:
+                for port in (None, *FRAME_PORTS):
+                    socket = context.socket(zmq.SUB)
+                    ports[socket] = port
+                    socket.setsockopt(zmq.LINGER, 0)
+                    socket.setsockopt(zmq.SUBSCRIBE, b"")
+                    if port is None:
+                        socket.setsockopt(zmq.CONFLATE, 1)
+                    else:
+                        monitor = socket.get_monitor_socket(zmq.EVENT_CONNECTED | zmq.EVENT_DISCONNECTED)
+                        monitors[monitor] = port
+                        poll.register(monitor, zmq.POLLIN)
+                    socket.connect(TELEMETRY_ENDPOINT if port is None else f"tcp://127.0.0.1:{port}")
+                    poll.register(socket, zmq.POLLIN)
                 while not self.stopped.is_set():
-                    events = dict(poll.poll(100))
-                    for socket, port in ports.items():
-                        if socket in events:
-                            if port is None:
-                                self.state.update_rx(socket.recv_json())
-                            else:
-                                self.state.feed(port, socket.recv())
+                    for socket, _ in poll.poll(100):
+                        if socket in monitors:
+                            event = recv_monitor_message(socket)["event"]
+                            self.state.set_frame_connection(monitors[socket], event == zmq.EVENT_CONNECTED)
+                        elif ports[socket] is None:
+                            self.state.update_rx(socket.recv_json())
+                        else:
+                            self.state.feed(ports[socket], socket.recv())
             except (zmq.ZMQError, ValueError, KeyError) as exc:
                 with self.state.lock:
                     self.state.error = str(exc)
             finally:
                 for socket in ports:
                     socket.close()
+                for monitor, port in monitors.items():
+                    monitor.close()
+                    self.state.set_frame_connection(port, False)
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -253,14 +257,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": "side must be red or blue"})
             return
         if self.server.controller is None:
-            self.send_json(409, {"error": "预览模式不启动接收流图"})
+            self.send_json(409, {"error": "预览模式下无法选择阵营"})
             return
-        try:
-            actual_side = self.server.controller.switch(side)
-        except RuntimeError as exc:
-            self.send_json(503, {"error": str(exc)})
-        else:
-            self.send_json(200, {"side": actual_side})
+        self.send_json(200, {"side": self.server.controller.switch(side)})
 
     def send_json(self, status, data):
         payload = encode(data)

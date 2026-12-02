@@ -898,16 +898,13 @@ function renderReferee(data, referee, fusionEntry) {
 
 function renderRxControls(data) {
   const control = data.receiver;
-  const switching = rxChangePending || control?.status === "starting";
   for (const [side, id] of [["red", "rxRedBtn"], ["blue", "rxBlueBtn"]]) {
     const button = $(id);
-    button.disabled = !control || switching;
-    button.setAttribute("aria-pressed", String(control?.status === "running" && control.side === side));
+    button.disabled = !control || rxChangePending;
+    button.setAttribute("aria-pressed", String(control?.side === side));
   }
-  const live = data.stamp - (data.telemetry.spectra?.raw?.stamp ?? 0) < 2;
-  $("rxControlState").textContent = switching ? "等待新流图的 IQ" :
-    control?.error || rxChangeError || (live ? "接收中" :
-      control?.status === "idle" ? "等待选择阵营" : control ? "等待宽带 IQ" : "预览模式");
+  $("rxControlState").textContent = rxChangeError || (!control ? "预览模式" :
+    data.listening ? "监听中" : "等待接收流图");
 
   const node = data.receive_node;
   if (node?.status === "running") updateStatus("receiveNodeBadge", "ok", "接收节点运行中");
@@ -933,23 +930,24 @@ function renderSdrCheck(data) {
 
 function renderHealth(data, side) {
   const rx = data.telemetry.rx;
-  const hasRaw = data.telemetry.spectra?.raw && data.stamp - data.telemetry.spectra.raw.stamp < 2;
+  const linkLive = data.listening ||
+    data.stamp - (data.telemetry.spectra?.raw?.stamp ?? 0) < 2;
   const hasPositions = data.channels[5555].frames["0x0A01"];
   const coordsLive = hasPositions && data.stamp - hasPositions.stamp <= 1 && side;
-  const level = data.error ? "bad" : hasRaw && coordsLive ? "ok" : hasRaw ? "warn" : "unknown";
+  const level = data.error ? "bad" : linkLive && coordsLive ? "ok" : linkLive ? "warn" : "unknown";
   updateStatus("overallBadge", level, "总体 " + stateLabel(level));
   updateStatus("radarOverallBadge", level);
   $("sideBadge").textContent = side ? (side === "red" ? "红方" : "蓝方") : "等待阵营";
   $("summary").textContent = rx
     ? [rx.uri, fmtHz(rx.lo_hz), (rx.sample_rate_hz / 1e6).toFixed(1) + " MS/s", "SPS " + rx.sps].join(" · ")
-    : "等待 E200 接收遥测";
+    : "本机接收端口 · ZeroMQ";
   const items = [];
   if (data.error) items.push(["ERROR", "ZeroMQ 订阅", data.error]);
-  if (!hasRaw) items.push(["待检测", "E200 宽带 IQ", "等待接收流图监控数据"]);
+  if (!linkLive) items.push(["待检测", "接收端口", "等待手动接收流图"]);
   if (!coordsLive) items.push(["WARN", "无线电坐标源", hasPositions ? "等待更新坐标或阵营" : "等待有效 0x0A01"]);
   $("radarHealthCounts").innerHTML = [
     ["ERROR", data.error ? 1 : 0, "error"], ["WARN", coordsLive ? 0 : 1, "warn"],
-    ["正常", Number(Boolean(hasRaw)) + Number(Boolean(coordsLive)), ""], ["待检测", hasRaw ? 0 : 1, "unknown"],
+    ["正常", Number(linkLive) + Number(Boolean(coordsLive)), ""], ["待检测", linkLive ? 0 : 1, "unknown"],
   ].map(([label, value, kind]) => '<div class="health-count ' + kind + '"><span>' + label +
     '</span><strong>' + value + '</strong></div>').join("");
   $("radarIssueList").innerHTML = items.length ? items.map(([badge, label, message]) =>
@@ -970,7 +968,7 @@ function renderSnapshot(data, force = false) {
   if (activePage === "radio") refreshSpectra(data);
   if (!force && performance.now() - lastDetailMs < 200) return;
   lastDetailMs = performance.now();
-  const side = normalizeRadarSide(rx?.side);
+  const side = normalizeRadarSide(data.receiver?.side || rx?.side);
   const { vision, fusion, referee } = data.inputs || {};
   const serial = referee || (fusion?.data.referee_serial && Object.keys(fusion.data.referee_serial).length
     ? { stamp: fusion.stamp, data: fusion.data.referee_serial } : null);

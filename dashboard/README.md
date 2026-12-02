@@ -10,11 +10,13 @@ python3 -m dashboard
 
 启动时 Dashboard 运行 `ros2 run radio_recive radio_recive_node`。仓库中已有 `install/setup.bash` 时，接收节点会加载该工作区。若接收包安装在其他位置，从已加载相应 ROS 2 工作区的终端启动。接收节点的进程状态显示在页头。
 
-打开 `http://127.0.0.1:8765`。页面初始等待选择阵营，点击「红方」运行 [GFSK_RX_RED.py](../GFSK_RX_RED.py)，点击「蓝方」运行 [GFSK2_RX_BLUE.py](../GFSK2_RX_BLUE.py)。Dashboard 通过自身的 `flowgraph.py` 调用原流图的 `main()`，并挂接监控观测点。URI、SPS、增益、LO 和滤波参数来自原流图。较旧的 GNU Radio 若拒绝新版 PUB 参数，启动层用相同的默认行为调用旧版接口。
+打开 `http://127.0.0.1:8765`，在同一台主机手动运行接收脚本。原红方用 `python3 GFSK_RX_RED.py`，原蓝方用 `python3 GFSK2_RX_BLUE.py`，红方三级信息波用 `python3 GFSK_RX_RED_INFO_JAM3.py`。装有 PyZMQ 的接收环境会同时提供解包数据和频谱遥测。连上解包端口后，页头显示「监听中」。在「无线电监控」查看频谱、瀑布图和帧率。
 
-切换时先退出当前受管流图，新进程送来宽带 IQ 后确认切换。新流图启动失败时会尝试恢复上一阵营。用 Ctrl+C 退出 Dashboard 服务时，回收本次启动的流图和接收节点。
+对照红方信息波滤波时，运行 `python3 GFSK_RX_RED_INFO_FIR.py`。它从原红方流图读取接收设置，把信息波鉴频前的频移 FIR 设为截止 250 kHz、过渡带 35 kHz、设计阻带衰减 95 dB。
 
-Dashboard 使用 Python 和 PyZMQ。运行流图的 Python 还需要 GNU Radio、gr-iio、PyQt5、`gr-robomaster`、NumPy 和 PyZMQ。默认沿用启动 Dashboard 的 Python，也可用 `--rx-python /path/to/python` 或 `PYTHON_BIN` 指定已有的流图环境。
+二级干扰下的双收试验可在 `GFSK_RX_RED_INFO_JAM3.py` 中启用 `--with-jam2`。台架的接收本振、带宽和陷波参数见 [二级复测报告](../RED_DUAL_RX_REPORT.md#二级干扰下的带内杂散复测)。
+
+页面的「红方」「蓝方」按钮选择显示阵营。收到有效 `0x0A01` 后，无线电坐标按所选阵营显示在雷达地图上。由 GNU Radio Companion 重新生成原流图后，也可手动运行 `python3 -m dashboard.flowgraph red` 或 `python3 -m dashboard.flowgraph blue` 挂接监控。三级脚本提供宽带 IQ 与信息波分路的频谱遥测。
 
 ## 频谱和解码数据
 

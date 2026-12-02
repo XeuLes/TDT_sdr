@@ -1,12 +1,10 @@
-"""Dashboard-owned GNU Radio and ROS 2 receive processes."""
+"""Dashboard side selection and ROS 2 frame subscriber."""
 
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
-from threading import Lock
-import time
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -63,81 +61,12 @@ class RadioReceiveProcess:
 
 
 class ReceiverController:
-    def __init__(self, state, python=None):
+    def __init__(self, state):
         self.state = state
-        self.command = [python or sys.executable, "-u", "-m", "dashboard.flowgraph"]
-        self.lock = Lock()
-        self.child = None
-        self.side = None
-        self.closed = False
-
-    def __enter__(self):
         self.state.set_receiver(None, "idle")
-        return self
-
-    def __exit__(self, *exc):
-        with self.lock:
-            self.closed = True
-            self._stop()
-
-    def _stop(self):
-        if self.child is None:
-            return
-        if self.child.poll() is None:
-            self.child.terminate()
-            try:
-                self.child.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self.child.kill()
-                self.child.wait(timeout=2)
-        self.child = None
-
-    def _start(self, side):
-        self.child = subprocess.Popen([*self.command, side], cwd=PROJECT, start_new_session=True)
-        self.side = side
-        self.state.set_receiver(side, "starting", self.child.pid, reset=True)
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            code = self.child.poll()
-            if code is not None:
-                raise RuntimeError(f"接收流图退出（{code}），请查看启动终端")
-            if self.state.has_live_iq(self.child.pid, side):
-                self.state.set_receiver(side, "running", self.child.pid)
-                return
-            time.sleep(0.05)
-        raise RuntimeError("接收流图未送出宽带 IQ，请检查 E200 连接和启动终端")
 
     def switch(self, side):
         if side not in ("red", "blue"):
             raise ValueError("side must be red or blue")
-        with self.lock:
-            if self.closed:
-                raise RuntimeError("接收台正在关闭")
-            previous = self.side if self.child and self.child.poll() is None else None
-            if previous == side and self.state.has_live_iq(self.child.pid, side):
-                return side
-            self.state.set_receiver(side, "starting", reset=True)
-            try:
-                self._stop()
-                self._start(side)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                error = str(exc)
-                restored = False
-                try:
-                    self._stop()
-                    if previous and previous != side:
-                        self._start(previous)
-                        restored = True
-                except (OSError, RuntimeError, subprocess.SubprocessError) as restore_error:
-                    error += f" · 清理或恢复失败 · {restore_error}"
-                    try:
-                        self._stop()
-                    except (OSError, subprocess.SubprocessError) as stop_error:
-                        error += f" · 停止接收失败 · {stop_error}"
-                if restored:
-                    self.state.set_receiver(previous, "running", self.child.pid,
-                                            error=f"切换失败，已恢复原阵营 · {error}")
-                else:
-                    self.state.set_receiver(side, "error", error=error, reset=True)
-                raise RuntimeError(error) from exc
-            return side
+        self.state.set_receiver(side, "selected")
+        return side

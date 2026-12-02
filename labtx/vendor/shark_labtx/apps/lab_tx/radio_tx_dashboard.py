@@ -32,7 +32,15 @@ if str(PACKAGE_SRC) not in sys.path:
 from rm_radio_ros.core.radio_config import (
     BROADCAST_FREQUENCIES,
     GFSK_TX_FLOWGRAPH_SAMPLE_RATE,
+    GFSK_TX_FLOWGRAPH_SPS,
+    OFFICIAL_GFSK_SAMPLE_RATE,
+    OFFICIAL_GFSK_SPS,
+    PINY_TX_FIR_STOPBAND_DB,
+    PINY_TX_FIR_TRANSITION_HZ,
+    PINY_TX_IQ_AMPLITUDE,
+    PINY_TX_RF_BANDWIDTH_HZ,
     interference_setters_for_side_level,
+    tx_lo_for_rf_center,
 )
 from rm_radio_ros.core.radar_wireless_constraints import (
     BUFF_FIELD_MAX,
@@ -447,20 +455,20 @@ def _decode_packets(access_name: str, packets: list[bytes], state: dict[str, Any
 
 def _rf_plan(side: str, wave: str, level: int) -> dict[str, Any]:
     if wave == "broadcast":
-        return {
-            "center_hz": BROADCAST_FREQUENCIES[side],
-            "bandwidth_hz": BROADCAST_BW_HZ,
-            "official_power_dbm": OFFICIAL_POWER_DBM["broadcast"],
-            "access_name": "broadcast",
-            "access_hex": ACCESS_CODES["broadcast"].hex(" ").upper(),
-        }
-    setters = interference_setters_for_side_level(side, level)
+        center_hz, bandwidth_hz = BROADCAST_FREQUENCIES[side], BROADCAST_BW_HZ
+    else:
+        setters = interference_setters_for_side_level(side, level)
+        center_hz, bandwidth_hz = setters["center_f"], setters["BW_ganrao"]
+    lo_hz = tx_lo_for_rf_center(center_hz)
     return {
-        "center_hz": setters["center_f"],
-        "bandwidth_hz": setters["BW_ganrao"],
-        "official_power_dbm": OFFICIAL_POWER_DBM["interference"],
-        "access_name": "interference",
-        "access_hex": ACCESS_CODES["interference"].hex(" ").upper(),
+        "center_hz": center_hz,
+        "bandwidth_hz": bandwidth_hz,
+        "tx_lo_hz": lo_hz,
+        "baseband_offset_hz": center_hz - lo_hz,
+        "tx_rf_bandwidth_hz": PINY_TX_RF_BANDWIDTH_HZ,
+        "official_power_dbm": OFFICIAL_POWER_DBM[wave],
+        "access_name": wave,
+        "access_hex": ACCESS_CODES[wave].hex(" ").upper(),
     }
 
 
@@ -481,11 +489,6 @@ def build_plan(state: dict[str, Any]) -> dict[str, Any]:
 
     clean_decode = _stream_decode(rf["access_name"], packets, max_access_hamming=3)
     loopback = _decode_packets(rf["access_name"], packets, state)
-    # The 2026 waveform is fixed at 1 MS/s and SPS=47. Lab TX emulates the
-    # official source, so an arbitrary experimental rate must not leak into
-    # an actual transmission.
-    sample_rate = DEFAULT_TX_SAMPLE_RATE
-    sps = 47
     return {
         "side": side,
         "wave": wave,
@@ -504,10 +507,13 @@ def build_plan(state: dict[str, Any]) -> dict[str, Any]:
         "modulation": {
             "type": "2-GFSK",
             "bt": 0.35,
-            "sample_rate": sample_rate,
-            "sps": sps,
-            "official_equivalent_sample_rate": 1_000_000,
-            "official_equivalent_sps": 47,
+            "sample_rate": DEFAULT_TX_SAMPLE_RATE,
+            "sps": GFSK_TX_FLOWGRAPH_SPS,
+            "official_equivalent_sample_rate": OFFICIAL_GFSK_SAMPLE_RATE,
+            "official_equivalent_sps": OFFICIAL_GFSK_SPS,
+            "iq_amplitude": PINY_TX_IQ_AMPLITUDE,
+            "fir_transition_hz": PINY_TX_FIR_TRANSITION_HZ,
+            "fir_stopband_db": PINY_TX_FIR_STOPBAND_DB,
         },
         "clean_decode": {
             "air_payload_count": clean_decode.air_payload_count,
@@ -797,8 +803,7 @@ def validate_state(state: dict[str, Any], lab_tx_effective_confirm: bool | None 
         if all(len(bytes.fromhex(sample.replace(" ", ""))) == 27 for sample in plan["air"]["clean_packet_hex_samples"]):
             ok.append("空口包结构为 8B Access Code + 00 0F 00 0F + 15B payload")
         ok.append(f"{_side_label(plan['side'])}{_wave_label(plan['wave'])}频点/带宽符合 RM2026 表")
-        if plan["modulation"]["sample_rate"] == 1_000_000 and plan["modulation"]["sps"] == 47:
-            ok.append("TX 使用官方 1 MS/s、SPS=47、BT=0.35")
+        ok.append("TX 使用 PinyRadio 本振、4 MS/s、SPS=188、BT=0.35")
         warnings.append("绝对 RF 功率不能只靠 SDR 衰减判断；dBm 合规需要功率计或频谱仪校准")
         warnings.append("LabTX 仅限实验室使用；比赛启动链路必须保持 RX-only")
 
@@ -1766,12 +1771,12 @@ def _preinit_tx(plan: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         0.0,
         89.75,
     )
-    sample_rate = _int_value(tx.get("sample_rate", DEFAULT_TX_SAMPLE_RATE), DEFAULT_TX_SAMPLE_RATE, 1, 20_000_000)
+    sample_rate = plan["modulation"]["sample_rate"]
     sample_rate_mode = _tx_preinit_sample_rate_mode(sample_rate)
     script = (
         f"source {shlex.quote(str(WS_ROOT / 'apps/common/iio_init.sh'))}; "
-        f"init_ad9361_tx {shlex.quote(uri)} {int(plan['rf']['center_hz'])} "
-        f"{int(plan['rf']['bandwidth_hz'])} {shlex.quote(str(attenuation))} "
+        f"init_ad9361_tx {shlex.quote(uri)} {plan['rf']['tx_lo_hz']} "
+        f"{plan['rf']['tx_rf_bandwidth_hz']} {shlex.quote(str(attenuation))} "
         f"{shlex.quote(rf_port)} {int(sample_rate)} {shlex.quote(sample_rate_mode)}"
     )
     completed = subprocess.run(["bash", "-lc", script], cwd=str(WS_ROOT), text=True, capture_output=True, timeout=20)
@@ -1799,12 +1804,12 @@ def _preinit_role_tx(plan: dict[str, Any], device: dict[str, Any]) -> dict[str, 
         0.0,
         89.75,
     )
-    sample_rate = _int_value(device.get("sample_rate", DEFAULT_TX_SAMPLE_RATE), DEFAULT_TX_SAMPLE_RATE, 1, 20_000_000)
+    sample_rate = plan["modulation"]["sample_rate"]
     sample_rate_mode = _tx_preinit_sample_rate_mode(sample_rate)
     script = (
         f"source {shlex.quote(str(WS_ROOT / 'apps/common/iio_init.sh'))}; "
-        f"init_ad9361_tx {shlex.quote(uri)} {int(plan['rf']['center_hz'])} "
-        f"{int(plan['rf']['bandwidth_hz'])} {shlex.quote(str(attenuation))} "
+        f"init_ad9361_tx {shlex.quote(uri)} {plan['rf']['tx_lo_hz']} "
+        f"{plan['rf']['tx_rf_bandwidth_hz']} {shlex.quote(str(attenuation))} "
         f"{shlex.quote(rf_port)} {int(sample_rate)} {shlex.quote(sample_rate_mode)}"
     )
     completed = subprocess.run(["bash", "-lc", script], cwd=str(WS_ROOT), text=True, capture_output=True, timeout=20)
@@ -2683,7 +2688,7 @@ def _dual_tx_env(state: dict[str, Any], dual_plan: dict[str, Any], log_dir: Path
             ),
             "INTERFERENCE_TX_RF_PORT": str(interference_tx.get("rf_port") or os.environ.get("TX_RF_PORT", "A")),
             "TX_RF_PORT": str(interference_tx.get("rf_port") or broadcast_tx.get("rf_port") or os.environ.get("TX_RF_PORT", "A")),
-            "RM_RADIO_SAMPLE_RATE": str(_int_value(interference_tx.get("sample_rate", DEFAULT_TX_SAMPLE_RATE), DEFAULT_TX_SAMPLE_RATE, 1, 20_000_000)),
+            "RM_RADIO_SAMPLE_RATE": str(dual_plan["interference"]["modulation"]["sample_rate"]),
             "RM_RADIO_TX_PREFILL_PACKETS": env.get("RM_RADIO_TX_PREFILL_PACKETS", "0"),
             "RM_RADIO_LAB_TX_ANTENNA_CONFIRM": "true",
             "RM_RADIO_IIO_PREINIT": "false",

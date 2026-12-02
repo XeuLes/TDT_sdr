@@ -12,10 +12,18 @@ OFFICIAL_GFSK_SPS = 47
 GFSK_FLOWGRAPH_SAMPLE_RATE = 2_000_000
 GFSK_FLOWGRAPH_SPS = 94
 
-# Keep the generated TX literal as well as symbol-period compatible with the
-# RM2026 V2.0.1 air-interface definition.
-GFSK_TX_FLOWGRAPH_SAMPLE_RATE = OFFICIAL_GFSK_SAMPLE_RATE
-GFSK_TX_FLOWGRAPH_SPS = OFFICIAL_GFSK_SPS
+# PinyRadio's 4 MS/s plan moves the hardware LO 400 kHz away from the
+# interference band. Preserve the official 47 microsecond symbol period.
+GFSK_TX_FLOWGRAPH_SAMPLE_RATE = 4_000_000
+GFSK_TX_FLOWGRAPH_SPS = OFFICIAL_GFSK_SPS * GFSK_TX_FLOWGRAPH_SAMPLE_RATE // OFFICIAL_GFSK_SAMPLE_RATE
+PINY_TX_LO_HZ = {
+    'red': BROADCAST_FREQUENCIES['red'] + 400_000,
+    'blue': BROADCAST_FREQUENCIES['blue'] - 400_000,
+}
+PINY_TX_RF_BANDWIDTH_HZ = 4_000_000
+PINY_TX_IQ_AMPLITUDE = 0.855
+PINY_TX_FIR_TRANSITION_HZ = 14_000
+PINY_TX_FIR_STOPBAND_DB = 90
 
 BROADCAST_RX_GAIN_DEFAULT = 20.0
 # Both deployed RX devices report AD9361 manual hardwaregain_available as
@@ -58,6 +66,20 @@ INTERFERENCE_LEVEL_SETTERS = {
         3: {'center_f': 434_320_000, 'BW_ganrao': 250_000},
     },
 }
+
+_TX_LO_BY_RF_CENTER = {
+    BROADCAST_FREQUENCIES[side]: lo_hz for side, lo_hz in PINY_TX_LO_HZ.items()
+}
+_TX_LO_BY_RF_CENTER.update({
+    setting['center_f']: PINY_TX_LO_HZ[side]
+    for side, levels in INTERFERENCE_LEVEL_SETTERS.items()
+    for setting in levels.values()
+})
+
+
+def tx_lo_for_rf_center(center_hz: int) -> int:
+    """Find the PinyRadio LO for an official channel or center a custom channel."""
+    return _TX_LO_BY_RF_CENTER.get(center_hz, center_hz)
 
 
 INTERFERENCE_RX_LEVEL_SETTERS = {

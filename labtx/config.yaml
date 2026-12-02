@@ -4,7 +4,7 @@ app:
 radio:
   side: red
   interference_level: 1
-  sample_rate: 1000000
+  sample_rate: 4000000
 devices:
   broadcast_tx_uri: ip:192.168.1.101
   interference_tx_uri: ip:192.168.1.102

@@ -6,7 +6,7 @@ from pathlib import Path
 import signal
 import threading
 
-from .profiles import AMPLITUDE, SAMPLE_RATE, WAVES, select_waves
+from .profiles import AMPLITUDE, PROJECT_LO, SAMPLE_RATE, WAVES, select_waves
 
 DEFAULT_URI = "ip:192.168.1.102"
 POWER_CONFIG = Path(__file__).resolve().parents[1] / "config" / "power.json"
@@ -19,12 +19,15 @@ def validate_transport(uri, duration, attenuation=None):
         raise ValueError("attenuation must be 0..89.75 dB")
 
 
-def power_setting(side, waves, uri, manual=None, calibration=None):
+def power_setting(side, waves, uri, manual=None, calibration=None, *, lo_hz=None):
     selected = select_waves(waves)
     target = max(WAVES[w]["power_dbm"] for w in selected)
     if manual is not None:
         validate_transport(uri, 0, manual)
         return {"attenuation_db": manual, "status": "manual; absolute RF power is not calibrated",
+                "target_strongest_dbm": target}
+    if lo_hz is not None and lo_hz != PROJECT_LO[side]:
+        return {"attenuation_db": None, "status": "use explicit --attenuation with an alternate TX LO",
                 "target_strongest_dbm": target}
     data = calibration if calibration is not None else json.loads(POWER_CONFIG.read_text(encoding="utf-8"))
     key = side + ":" + "+".join(selected)

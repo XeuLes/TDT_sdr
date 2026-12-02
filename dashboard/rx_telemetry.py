@@ -1,8 +1,10 @@
 """Sample the live RX graph without creating a second IIO stream."""
 
+from contextlib import ExitStack, contextmanager
 import math
 import shutil
 import subprocess
+import sys
 from threading import Event, Thread
 import time
 import uuid
@@ -157,4 +159,16 @@ class ReceiveTelemetry:
             self.ready.set()
             if not self.running.is_set():
                 print(f"RX monitor: {exc}", flush=True)
+
+
+@contextmanager
+def optional_telemetry(description):
+    """Keep manual frame reception available if the spectrum publisher cannot start."""
+    with ExitStack() as resources:
+        try:
+            monitor = resources.enter_context(ReceiveTelemetry(description))
+        except RuntimeError as exc:
+            print(f"RX monitor: {exc}", file=sys.stderr)
+            monitor = None
+        yield monitor
 

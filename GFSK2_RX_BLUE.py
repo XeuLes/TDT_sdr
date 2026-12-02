@@ -217,4 +217,6 @@ def main(top_block_cls=GFSK2_RX_BLUE, options=None):
     qapp.exec_()
 
 if __name__ == '__main__':
-    main()
+    from dashboard.flowgraph import main as monitored_main
+
+    raise SystemExit(monitored_main(['blue'], module=sys.modules[__name__]))

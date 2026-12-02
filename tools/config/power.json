@@ -2,7 +2,7 @@
   "uri": "ip:192.168.1.102",
   "tx_channel": 1,
   "reference_attenuation_db": 30,
-  "reference_amplitude": 0.2,
+  "reference_amplitude": 0.95,
   "measurement": "Strongest selected carrier, RF-on dBm at the intended output reference plane.",
   "measured_burst_dbm": {
     "red:info": null,

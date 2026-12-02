@@ -1,6 +1,6 @@
 """Timed official 2-GFSK IQ. GNU Radio supplies the Gaussian filter taps."""
 
-from .profiles import AMPLITUDE, BT, PERIOD_SAMPLES, PROJECT_LO, SAMPLE_RATE, TICK_SAMPLES, TX_SPS, WAVES, select_waves
+from .profiles import AMPLITUDE, BT, PERIOD_SAMPLES, PROJECT_LO, SAMPLE_RATE, TICK_SAMPLES, TX_SPS, WAVES, baseband_offset, select_waves
 from .protocol import scheduled_packets
 
 
@@ -42,7 +42,7 @@ def timed_symbols(groups):
     return nrz, gate
 
 
-def official_iq(payloads, side, waves, taps=None):
+def official_iq(payloads, side, waves, taps=None, *, lo_hz=None):
     import numpy as np
     if taps is None:
         from gnuradio.filter import firdes
@@ -51,6 +51,8 @@ def official_iq(payloads, side, waves, taps=None):
     if len(taps) != 4 * TX_SPS or not np.all(np.isfinite(taps)) or abs(taps.sum() - 1) > 1e-5:
         raise ValueError("expected normalized GNU Radio four-symbol Gaussian taps")
     selected = select_waves(waves)
+    lo_hz = PROJECT_LO[side] if lo_hz is None else lo_hz
+    offsets = {wave: baseband_offset(side, wave, lo_hz) for wave in selected}
     strongest = max(WAVES[w]["power_dbm"] for w in selected)
     result = np.zeros(PERIOD_SAMPLES, dtype=np.complex128)
     time = np.arange(PERIOD_SAMPLES, dtype=np.float64) / SAMPLE_RATE
@@ -61,7 +63,7 @@ def official_iq(payloads, side, waves, taps=None):
         filtered = np.roll(filtered, -(len(taps) // 2))
         sensitivity = WAVES[wave]["sensitivity"] / 2
         phase = np.cumsum(filtered) * sensitivity
-        phase += 2 * np.pi * (WAVES[wave][side] - PROJECT_LO[side]) * time
+        phase += 2 * np.pi * offsets[wave] * time
         amplitude = AMPLITUDE * 10 ** ((WAVES[wave]["power_dbm"] - strongest) / 20)
         result += amplitude * np.exp(1j * phase) * gate
     if not np.all(np.isfinite(result)) or np.max(np.abs(result)) > 1:

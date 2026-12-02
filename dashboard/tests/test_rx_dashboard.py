@@ -135,60 +135,39 @@ class ReceiverConfigurationTests(unittest.TestCase):
         self.assertIs(flowgraph.compatible_pub_sink(factory)(*args), sink)
         self.assertEqual([call.args for call in factory.call_args_list], [args, args[:6]])
 
-    def test_managed_receiver_requires_fresh_iq_from_the_new_process(self):
+    def test_side_selection_keeps_manual_frames_without_spectrum(self):
         state = DashboardState()
-        state.set_receiver("blue", "starting", pid=2, reset=True)
-        state.update_rx({"run_id": "old", "rx": {"side": "red", "pid": 1}})
-        state.feed(5555, sample_position())
-        self.assertFalse(state.snapshot()["channels"][5555]["frames"])
-        self.assertFalse(state.snapshot()["telemetry"])
-        report = {"run_id": "new", "rx": {"side": "blue", "pid": 2},
-                  "spectra": {"raw": {"stamp": time.time()}}}
-        state.update_rx(report)
-        self.assertTrue(state.has_live_iq(2, "blue"))
-        self.assertFalse(state.has_live_iq(2, "red"))
-        state.feed(5555, sample_position())
-        self.assertEqual(state.snapshot()["channels"][5555]["valid_frames"], 1)
-
-    @patch("dashboard.receiver.subprocess.Popen")
-    def test_switch_runs_dashboard_flowgraph_and_rolls_back_startup_failure(self, popen):
-        red, blue, restored = (Mock(pid=pid) for pid in (10, 11, 12))
-        for child in (red, blue, restored):
-            child.poll.return_value = None
-        popen.side_effect = [red, blue, OSError("start error"), restored]
-        state = DashboardState()
-        with patch.object(state, "has_live_iq", return_value=True):
-            with ReceiverController(state, "rx-python") as controller:
-                popen.assert_not_called()
-                self.assertEqual(controller.switch("red"), "red")
-                self.assertEqual(controller.switch("blue"), "blue")
-                red.terminate.assert_called_once()
-                self.assertEqual(popen.call_args.args[0], ["rx-python", "-u", "-m", "dashboard.flowgraph", "blue"])
-                with self.assertRaisesRegex(RuntimeError, "start error"):
-                    controller.switch("red")
-                blue.terminate.assert_called_once()
-                control = state.snapshot()["receiver"]
-                self.assertEqual((control["side"], control["pid"], control["status"]), ("blue", 12, "running"))
-                self.assertIn("已恢复原阵营", control["error"])
-        restored.terminate.assert_called_once()
+        controller = ReceiverController(state)
+        packet = sample_position()
+        state.feed(5555, packet[:15])
+        controller.switch("red")
+        state.feed(5555, packet[15:])
+        controller.switch("blue")
+        report = state.snapshot()
+        self.assertEqual(report["receiver"]["side"], "blue")
+        self.assertFalse(report["telemetry"])
+        self.assertEqual(report["channels"][5555]["valid_frames"], 1)
+        self.assertEqual(report["channels"][5555]["frames"]["0x0A01"]["positions_cm"][0], (1234, 567))
 
 
 class DashboardStartupTests(unittest.TestCase):
-    def test_default_start_launches_ros_node_and_waits_for_a_side(self):
+    def test_default_start_subscribes_and_side_selection_runs_no_flowgraph(self):
         child = Mock(pid=123)
         child.poll.return_value = None
-        with (patch.object(entry, "Subscriber"),
+        with (patch.object(entry, "Subscriber") as subscriber,
               patch.object(entry, "DashboardServer") as server,
               patch.object(entry.signal, "signal"),
               patch.object(RadioReceiveProcess, "__exit__", return_value=None),
               patch("dashboard.receiver.subprocess.Popen", return_value=child) as popen):
             server.return_value.__enter__.return_value.server_port = 8765
             self.assertEqual(entry.main([]), 0)
+            state, controller, node = server.call_args.args[1:]
+            subscriber.assert_called_once_with(state)
+            self.assertEqual(state.snapshot()["receiver"]["status"], "idle")
+            controller.switch("red")
+            controller.switch("blue")
         popen.assert_called_once()
         self.assertEqual(popen.call_args.args[0][-4:], list(RADIO_RECEIVE_COMMAND))
-        state, controller, node = server.call_args.args[1:]
-        self.assertEqual(state.snapshot()["receiver"]["status"], "idle")
-        self.assertIsNone(controller.child)
         self.assertEqual(node.snapshot()["status"], "running")
 
 
@@ -245,11 +224,12 @@ class DashboardHTTPTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     urlopen(request, timeout=3)
                 self.assertEqual(error.exception.code, 409)
-                server.controller = Mock()
-                server.controller.switch.return_value = "blue"
+                server.controller = ReceiverController(state)
                 with urlopen(request, timeout=3) as response:
                     self.assertEqual(json.load(response), {"side": "blue"})
-                server.controller.switch.assert_called_once_with("blue")
+                report = server.snapshot()
+                self.assertEqual(report["receiver"]["side"], "blue")
+                self.assertEqual(report["channels"][5555]["valid_frames"], 1)
                 with urlopen(origin + "/api/events", timeout=3) as response:
                     self.assertEqual(response.headers.get_content_type(), "text/event-stream")
                     line = response.readline()

@@ -141,7 +141,7 @@ python3 tools/rx/project_rx.py --side blue --sps 52 --jam3
 
 红蓝接收入口二选一；它们使用相同 ZeroMQ 端口。接收设备地址可用 `--uri ip:实际地址` 覆盖。
 
-该入口加载工程的 `GFSK_RX_RED.py` / `GFSK2_RX_BLUE.py`。射频接收、频移滤波、鉴频、`gr-robomaster` 和 ZeroMQ 发布均使用工程原有链路。SPS、URI 和第三档干扰通过内存适配，工程文件不改写。
+该入口加载工程的 `GFSK_RX_RED.py` / `GFSK2_RX_BLUE.py`。射频接收、频移滤波、鉴频、`gr-robomaster` 和 ZeroMQ 发布均使用工程原有链路。可在启动时覆盖 SPS、URI、RX1 固定增益和第三档干扰选项。
 
 默认同时接收信息波、一级干扰、二级干扰；`--jam3` 将二级支路换成三级，发布端口仍为 6667。信息波、一级干扰分别保留 5555、6666。现有 ROS 后处理按工程方式独立启动。
 

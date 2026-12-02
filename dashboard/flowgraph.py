@@ -10,7 +10,7 @@ import sys
 from types import SimpleNamespace
 
 from .rx_bus import FRAME_PORTS, TELEMETRY_ENDPOINT
-from .rx_telemetry import ReceiveTelemetry
+from .rx_telemetry import ReceiveTelemetry, optional_telemetry
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -77,32 +77,40 @@ def compatible_pub_sink(factory):
     return pub_sink
 
 
-def run_flowgraph(path, description):
+def run_flowgraph(path, description, *, module=None, graph_type=None):
     if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    spec = spec_from_file_location(path.stem, path)
-    module = module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    module.zeromq = SimpleNamespace(pub_sink=compatible_pub_sink(module.zeromq.pub_sink))
-    graph_type = getattr(module, path.stem)
+    direct = module is not None
+    if not direct:
+        spec = spec_from_file_location(path.stem, path)
+        module = module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    if graph_type is None:
+        graph_type = getattr(module, path.stem)
+    publisher = module.zeromq
     previous = sys.argv
     try:
-        sys.argv = [str(path)]
-        with ReceiveTelemetry(description) as monitor:
+        module.zeromq = SimpleNamespace(pub_sink=compatible_pub_sink(publisher.pub_sink))
+        if not direct:
+            sys.argv = [str(path)]
+        telemetry = optional_telemetry(description) if direct else ReceiveTelemetry(description)
+        with telemetry as monitor:
             def make_graph():
                 graph = graph_type()
-                blocks = {"raw": getattr(graph, IQ_SOURCE)}
-                blocks.update((wave, getattr(graph, name)) for wave, name in CHANNEL_BLOCKS.items())
-                monitor.attach(graph, blocks)
+                if monitor is not None:
+                    blocks = {"raw": getattr(graph, IQ_SOURCE)}
+                    blocks.update((wave, getattr(graph, name)) for wave, name in CHANNEL_BLOCKS.items())
+                    monitor.attach(graph, blocks)
                 return graph
 
             module.main(top_block_cls=make_graph)
     finally:
+        module.zeromq = publisher
         sys.argv = previous
 
 
-def main(argv=None):
+def main(argv=None, *, module=None, graph_type=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("side", choices=tuple(RECEIVER_FILES))
     parser.add_argument("--describe", action="store_true", help="read flowgraph settings without opening the SDR")
@@ -113,7 +121,7 @@ def main(argv=None):
         if args.describe:
             print(json.dumps(description, indent=2))
         else:
-            run_flowgraph(path, description)
+            run_flowgraph(path, description, module=module, graph_type=graph_type)
     except (OSError, ImportError, RuntimeError, TypeError, ValueError, KeyError, StopIteration) as exc:
         print(f"RX {path.name}: {exc}", file=sys.stderr)
         return 2

@@ -52,8 +52,8 @@ from PyQt5 import QtCore
 from PyQt5.QtCore import QObject, pyqtSlot
 from gnuradio import blocks
 from gnuradio import digital
+from gnuradio import filter
 from gnuradio import gr
-from gnuradio.filter import firdes
 from gnuradio.fft import window
 import signal
 from PyQt5 import Qt
@@ -63,6 +63,16 @@ from gnuradio import eng_notation
 from gnuradio import gr
 from gnuradio import iio
 from jiang import jiang  # grc-generated hier_block
+from rm_radio_ros.core.radio_config import (
+    GFSK_TX_FLOWGRAPH_SAMPLE_RATE,
+    GFSK_TX_FLOWGRAPH_SPS,
+    INTERFERENCE_LEVEL_SETTERS,
+    PINY_TX_FIR_STOPBAND_DB,
+    PINY_TX_FIR_TRANSITION_HZ,
+    PINY_TX_IQ_AMPLITUDE,
+    PINY_TX_RF_BANDWIDTH_HZ,
+    tx_lo_for_rf_center,
+)
 import math
 import numpy as np
 import sip
@@ -93,27 +103,25 @@ class _ComplexCallbackSink(gr.sync_block):
         return len(input_items[0])
 
 
-_INTERFERENCE_TX_SETTINGS = {
-    'red': {
-        1: {'center_f': 432200000, 'BW_ganrao': 940000},
-        2: {'center_f': 432500000, 'BW_ganrao': 860000},
-        3: {'center_f': 432800000, 'BW_ganrao': 250000},
-    },
-    'blue': {
-        1: {'center_f': 434920000, 'BW_ganrao': 940000},
-        2: {'center_f': 434620000, 'BW_ganrao': 860000},
-        3: {'center_f': 434320000, 'BW_ganrao': 250000},
-    },
-}
-
-
-_OFFICIAL_SYMBOL_RATE = 1_000_000.0 / 47.0
-_DEFAULT_TX_SAMPLE_RATE = 1_000_000
+def _tx_shaping_taps(sample_rate, bandwidth):
+    """Kaiser low-pass with the stopband starting at the nominal RF band edge."""
+    transition = PINY_TX_FIR_TRANSITION_HZ
+    if not transition < bandwidth < sample_rate:
+        raise ValueError(f'invalid TX signal bandwidth {bandwidth} for {sample_rate} Sa/s')
+    attenuation = PINY_TX_FIR_STOPBAND_DB
+    width = transition / (sample_rate / 2)
+    # Kaiser window estimate for the order of a high-attenuation low-pass FIR.
+    count = math.ceil((attenuation - 7.95) / (2.285 * math.pi * width) + 1) | 1
+    beta = 0.1102 * (attenuation - 8.7)
+    cutoff = (bandwidth - transition) / (2 * sample_rate)
+    indices = np.arange(count) - count // 2
+    taps = np.sinc(2 * cutoff * indices) * np.kaiser(count, beta)
+    return (taps / taps.sum()).tolist()
 
 
 def _env_side():
     side = os.environ.get('RM_RADIO_SIDE', 'red').strip().lower()
-    return side if side in _INTERFERENCE_TX_SETTINGS else 'red'
+    return side if side in INTERFERENCE_LEVEL_SETTERS else 'red'
 
 
 def _env_interference_level():
@@ -129,17 +137,6 @@ def _env_tx_buffer_size():
         return max(16384, int(os.environ.get('RM_RADIO_TX_BUFFER_SIZE', '1048576')))
     except ValueError:
         return 1048576
-
-
-def _env_tx_sample_rate():
-    try:
-        return max(1, int(os.environ.get('RM_RADIO_SAMPLE_RATE', str(_DEFAULT_TX_SAMPLE_RATE))))
-    except ValueError:
-        return _DEFAULT_TX_SAMPLE_RATE
-
-
-def _sps_for_sample_rate(sample_rate):
-    return max(2, int(round(float(sample_rate) / _OFFICIAL_SYMBOL_RATE)))
 
 
 class RM(gr.top_block, Qt.QWidget):
@@ -178,11 +175,11 @@ class RM(gr.top_block, Qt.QWidget):
         ##################################################
         # Variables
         ##################################################
-        self.sample_rate = sample_rate = _env_tx_sample_rate()
-        self.sps = sps = _sps_for_sample_rate(sample_rate)
+        self.sample_rate = sample_rate = GFSK_TX_FLOWGRAPH_SAMPLE_RATE
+        self.sps = sps = GFSK_TX_FLOWGRAPH_SPS
         self.bw3 = bw3 = 250000
         self.symbol_rate = symbol_rate = sample_rate/sps
-        tx_defaults = _INTERFERENCE_TX_SETTINGS[_env_side()][_env_interference_level()]
+        tx_defaults = INTERFERENCE_LEVEL_SETTERS[_env_side()][_env_interference_level()]
         self.BW_ganrao = BW_ganrao = tx_defaults['BW_ganrao']
         self.to_F_ganrao = to_F_ganrao = BW_ganrao/2-symbol_rate
         self.center_f = center_f = tx_defaults['center_f']
@@ -192,6 +189,7 @@ class RM(gr.top_block, Qt.QWidget):
         self.data = data = 6
         self.cmd_id = cmd_id = [0x0A,0x06]
         self.center_F_ganrao = center_F_ganrao = center_f
+        self.tx_lo_hz = tx_lo_for_rf_center(center_f)
         self.bw2 = bw2 = 860000
         self.bw1 = bw1 = 940000
         self.attend_gr = attend_gr = 12.5
@@ -419,14 +417,14 @@ class RM(gr.top_block, Qt.QWidget):
         self.interference_tx_uri = os.environ.get('RM_RADIO_INTERFERENCE_TX_URI', 'ip:192.168.1.10').strip() or 'ip:192.168.1.10'
         self.iio_fmcomms2_sink_0_0 = iio.fmcomms2_sink_fc32(self.interference_tx_uri, [True, True, False, False], tx_buffer_size, False)
         self.iio_fmcomms2_sink_0_0.set_len_tag_key('')
-        self.iio_fmcomms2_sink_0_0.set_bandwidth(BW_ganrao)
-        self.iio_fmcomms2_sink_0_0.set_frequency(int(center_F_ganrao))
+        self.iio_fmcomms2_sink_0_0.set_frequency(self.tx_lo_hz)
         self.iio_fmcomms2_sink_0_0.set_samplerate(int(sample_rate))
         if True:
             self.iio_fmcomms2_sink_0_0.set_attenuation(0, attend_gr)
         if False:
             self.iio_fmcomms2_sink_0_0.set_attenuation(1, 20.0)
         self.iio_fmcomms2_sink_0_0.set_filter_params('Auto', '', 0, 0)
+        self.iio_fmcomms2_sink_0_0.set_bandwidth(PINY_TX_RF_BANDWIDTH_HZ)
         self.digital_gfsk_mod_0_0 = digital.gfsk_mod(
             samples_per_symbol=sps,
             sensitivity=sen_ganrao,
@@ -434,6 +432,9 @@ class RM(gr.top_block, Qt.QWidget):
             verbose=False,
             log=False,
             do_unpack=False)
+        self.tx_shaping_filter = filter.fft_filter_ccf(1, _tx_shaping_taps(sample_rate, BW_ganrao))
+        self.tx_amplitude = blocks.multiply_const_cc(PINY_TX_IQ_AMPLITUDE)
+        self.tx_rotator = blocks.rotator_cc(self._tx_phase_increment())
         # Create the options list
         self._center_f_options = [432200000, 432500000, 432800000, 434920000, 434620000, 434320000]
         # Create the labels list
@@ -477,11 +478,13 @@ class RM(gr.top_block, Qt.QWidget):
         self.connect((self.jiang_0, 0), (self.digital_gfsk_mod_0_0, 0))
         self.connect((self.jiang_0, 0), (self.blocks_uchar_to_float_2_0_1, 0))
         self.connect((self.blocks_uchar_to_float_2_0_1, 0), (self.null_sink_float_0 if self.disable_gui_sinks else self.qtgui_time_sink_x_0_1_4_1, 0))
-        self.connect((self.digital_gfsk_mod_0_0, 0), (self.iio_fmcomms2_sink_0_0, 0))
-        self.connect((self.digital_gfsk_mod_0_0, 0), (self.tx_iq_callback_sink, 0))
-        self.connect((self.digital_gfsk_mod_0_0, 0), (self.null_sink_complex_0 if self.disable_gui_sinks else self.qtgui_freq_sink_x_0_0, 0))
-        self.connect((self.digital_gfsk_mod_0_0, 0), (self.null_sink_complex_1 if self.disable_gui_sinks else self.qtgui_time_sink_x_0_1_1_1_0, 0))
-        self.connect((self.digital_gfsk_mod_0_0, 0), (self.null_sink_complex_2 if self.disable_gui_sinks else self.qtgui_waterfall_sink_x_0_0_0, 0))
+        self.connect(self.digital_gfsk_mod_0_0, self.tx_shaping_filter, self.tx_amplitude,
+                     self.tx_rotator, self.iio_fmcomms2_sink_0_0)
+        # Existing monitoring interprets IQ relative to the signal center.
+        self.connect(self.tx_amplitude, self.tx_iq_callback_sink)
+        self.connect(self.tx_amplitude, self.null_sink_complex_0 if self.disable_gui_sinks else self.qtgui_freq_sink_x_0_0)
+        self.connect(self.tx_amplitude, self.null_sink_complex_1 if self.disable_gui_sinks else self.qtgui_time_sink_x_0_1_1_1_0)
+        self.connect(self.tx_amplitude, self.null_sink_complex_2 if self.disable_gui_sinks else self.qtgui_waterfall_sink_x_0_0_0)
 
 
     def closeEvent(self, event):
@@ -503,13 +506,8 @@ class RM(gr.top_block, Qt.QWidget):
         return self.sample_rate
 
     def set_sample_rate(self, sample_rate):
-        self.sample_rate = sample_rate
-        self.set_sen_ganrao(2*math.pi*self.to_F_ganrao/self.sample_rate)
-        self.set_symbol_rate(self.sample_rate/self.sps)
-        self.iio_fmcomms2_sink_0_0.set_samplerate(int(self.sample_rate))
-        self.qtgui_freq_sink_x_0_0.set_frequency_range((self.center_F_ganrao*0), self.sample_rate)
-        self.qtgui_time_sink_x_0_1_4_1.set_samp_rate(self.sample_rate)
-        self.qtgui_waterfall_sink_x_0_0_0.set_frequency_range((self.center_F_ganrao*0), self.sample_rate)
+        if float(sample_rate) != self.sample_rate:
+            raise ValueError(f'PinyRadio TX uses a fixed sample rate of {self.sample_rate} Sa/s')
 
     def get_bw3(self):
         return self.bw3
@@ -526,6 +524,11 @@ class RM(gr.top_block, Qt.QWidget):
         diagnostics.update({
             'configured_sample_rate_hz': int(self.sample_rate),
             'samples_per_symbol': int(self.sps),
+            'signal_center_hz': self.center_F_ganrao,
+            'signal_bandwidth_hz': self.BW_ganrao,
+            'tx_lo_hz': self.tx_lo_hz,
+            'baseband_offset_hz': self.center_F_ganrao - self.tx_lo_hz,
+            'tx_rf_bandwidth_hz': PINY_TX_RF_BANDWIDTH_HZ,
             'iio_filter_mode': 'Auto',
             'hardware_sink': 'iio.fmcomms2_sink_fc32',
         })
@@ -540,9 +543,11 @@ class RM(gr.top_block, Qt.QWidget):
         return self.BW_ganrao
 
     def set_BW_ganrao(self, BW_ganrao):
+        if BW_ganrao == self.BW_ganrao:
+            return
+        self.tx_shaping_filter.set_taps(_tx_shaping_taps(self.sample_rate, BW_ganrao))
         self.BW_ganrao = BW_ganrao
         self.set_to_F_ganrao(self.BW_ganrao/2-self.symbol_rate)
-        self.iio_fmcomms2_sink_0_0.set_bandwidth(self.BW_ganrao)
 
     def get_to_F_ganrao(self):
         return self.to_F_ganrao
@@ -555,8 +560,8 @@ class RM(gr.top_block, Qt.QWidget):
         return self.center_f
 
     def set_center_f(self, center_f):
+        self.set_center_F_ganrao(center_f)
         self.center_f = center_f
-        self.set_center_F_ganrao(self.center_f)
         if self.center_f in self._center_f_options:
             self._center_f_callback(self.center_f)
 
@@ -609,9 +614,18 @@ class RM(gr.top_block, Qt.QWidget):
     def get_center_F_ganrao(self):
         return self.center_F_ganrao
 
+    def _tx_phase_increment(self):
+        return math.tau * (self.center_F_ganrao - self.tx_lo_hz) / self.sample_rate
+
     def set_center_F_ganrao(self, center_F_ganrao):
+        if center_F_ganrao == self.center_F_ganrao:
+            return
+        lo_hz = tx_lo_for_rf_center(int(center_F_ganrao))
+        if lo_hz != self.tx_lo_hz:
+            self.iio_fmcomms2_sink_0_0.set_frequency(lo_hz)
+            self.tx_lo_hz = lo_hz
         self.center_F_ganrao = center_F_ganrao
-        self.iio_fmcomms2_sink_0_0.set_frequency(int(self.center_F_ganrao))
+        self.tx_rotator.set_phase_inc(self._tx_phase_increment())
         self.qtgui_freq_sink_x_0_0.set_frequency_range((self.center_F_ganrao*0), self.sample_rate)
         self.qtgui_waterfall_sink_x_0_0_0.set_frequency_range((self.center_F_ganrao*0), self.sample_rate)
 

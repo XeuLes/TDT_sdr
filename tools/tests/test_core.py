@@ -17,7 +17,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
 from sdr_tools.capture import check_recording, get_recording, list_recordings
-from sdr_tools.profiles import BT, PERIOD_SAMPLES, PROJECT_LO, SAMPLE_RATE, TX_SPS, WAVES, select_waves
+from sdr_tools.profiles import AMPLITUDE, BT, PERIOD_SAMPLES, PROJECT_LO, SAMPLE_RATE, TX_SPS, WAVES, select_waves
 from sdr_tools.project import adapted_tree, source_configuration
 from sdr_tools.protocol import ApplicationParser, DEFAULT_DATA, application_frame, load_payloads, scheduled_packets
 from sdr_tools.runtime import power_setting
@@ -137,7 +137,16 @@ class WaveformTests(unittest.TestCase):
                 observed = np.median(derivative) * SAMPLE_RATE / (2*np.pi)
                 expected = profile[side] - PROJECT_LO[side] - profile["sensitivity"] * 1000000 / (2*np.pi)
                 self.assertAlmostEqual(observed, expected, delta=2)
-                self.assertLessEqual(np.max(np.abs(iq)), .200001)
+                self.assertLessEqual(np.max(np.abs(iq)), AMPLITUDE + 1e-6)
+
+    def test_alternate_lo_applies_the_compensating_digital_offset(self):
+        lo_hz = 431_950_000
+        original = official_iq(self.payloads, "red", ["jam1"], self.taps)
+        retuned = official_iq(self.payloads, "red", ["jam1"], self.taps, lo_hz=lo_hz)
+        phase = 2 * np.pi * (PROJECT_LO["red"] - lo_hz) * np.arange(len(original)) / SAMPLE_RATE
+        np.testing.assert_allclose(retuned, original * np.exp(1j * phase), atol=1e-7)
+        with self.assertRaisesRegex(ValueError, "does not fit"):
+            official_iq(self.payloads, "red", ["info", "jam1"], self.taps, lo_hz=lo_hz)
 
     def test_combination_preserves_50db_ratio_without_clipping(self):
         info = official_iq(self.payloads, "red", ["info"], self.taps)
@@ -161,13 +170,16 @@ class ConfigurationTests(unittest.TestCase):
             config = source_configuration(side)
             source = Path(config["file"])
             before = hashlib.sha256(source.read_bytes()).digest()
-            path, tree = adapted_tree(side, 52, "ip:10.0.0.1", True)
+            path, tree = adapted_tree(side, 52, "ip:10.0.0.1", True, gain=15)
             compile(tree, str(path), "exec")
             calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
             decoders = [n for n in calls if n.func.attr in ("gfsk_receiver", "gfsk_receiver_noise")]
             self.assertEqual(len(decoders), 3)
             self.assertTrue(all(ast.literal_eval(n.args[1]) == 52 for n in decoders))
             self.assertTrue(all(len(n.args) == 6 for n in calls if n.func.attr == "pub_sink"))
+            gain_calls = {n.func.attr: ast.literal_eval(n.args[1]) for n in calls
+                          if n.func.attr in ("set_gain_mode", "set_gain") and ast.literal_eval(n.args[0]) == 0}
+            self.assertEqual(gain_calls, {"set_gain_mode": "manual", "set_gain": 15})
             self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), before)
 
     def test_capture_presets_and_default_directory(self):
@@ -196,13 +208,16 @@ class ConfigurationTests(unittest.TestCase):
                 check_recording(row)
 
     def test_power_calibration_and_manual_bench_mode(self):
-        data = {"uri": "test:", "tx_channel": 1, "reference_amplitude": .2,
+        data = {"uri": "test:", "tx_channel": 1, "reference_amplitude": AMPLITUDE,
                 "reference_attenuation_db": 20, "measured_burst_dbm": {"red:info": -10, "red:info+jam1": -10}}
         calibrated = power_setting("red", ["info"], "test:", calibration=data)
         self.assertEqual(calibrated["attenuation_db"], 70)
         self.assertEqual(calibrated["predicted_strongest_dbm"], -60)
         self.assertEqual(power_setting("red", ["info", "jam1"], "test:", calibration=data)["attenuation_db"], 20)
         self.assertEqual(power_setting("red", ["info"], "other:", 40)["attenuation_db"], 40)
+        alternate = power_setting("red", ["jam1"], "test:", lo_hz=431_950_000, calibration=data)
+        self.assertIsNone(alternate["attenuation_db"])
+        self.assertEqual(power_setting("red", ["jam1"], "test:", 0, lo_hz=431_950_000)["attenuation_db"], 0)
         with self.assertRaises(ValueError):
             power_setting("red", ["info"], "other:", calibration=data)
         with self.assertRaises(ValueError):
@@ -221,6 +236,16 @@ class ConfigurationTests(unittest.TestCase):
         for name, args in cases:
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(entry(name).main(args), 0)
+
+    def test_official_transmitter_describes_alternate_lo_with_original_carrier(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(entry("tx/official_tx.py").main(
+                ["--wave", "jam1", "--tx-lo", "431950000", "--attenuation", "0", "--describe"]), 0)
+        description = json.loads(output.getvalue())
+        self.assertEqual(description["tx_lo_hz"], 431_950_000)
+        self.assertEqual(description["waves"][0]["baseband_center_hz"], 250_000)
+        self.assertEqual(description["waves"][0]["rf_center_hz"], 432_200_000)
 
     def test_loopback_checks_payload_in_addition_to_crc(self):
         loopback = entry("test/loopback.py")

@@ -33,6 +33,11 @@ case "$side" in
   *) echo "RM_RADIO_SIDE must be red or blue; got $RM_RADIO_SIDE" >&2; exit 2 ;;
 esac
 read -r interference_freq interference_bw < <(tx_frequency_for_side_level "$side" "$INTERFERENCE_LEVEL")
+read -r tx_lo tx_rf_bw < <(python3 -c '
+import sys
+from rm_radio_ros.core.radio_config import PINY_TX_LO_HZ, PINY_TX_RF_BANDWIDTH_HZ
+print(PINY_TX_LO_HZ[sys.argv[1]], PINY_TX_RF_BANDWIDTH_HZ)
+' "$side")
 
 if [[ "$BROADCAST_TX_URI" == "$INTERFERENCE_TX_URI" ]]; then
   echo "BROADCAST_TX_URI and INTERFERENCE_TX_URI must be different for dual TX" >&2
@@ -84,6 +89,7 @@ rm -f "$LOG_DIR/dual_tx.pids"
 
 echo "[dual-tx] lab-only dual TX startup"
 echo "[dual-tx] side=$side level=$INTERFERENCE_LEVEL"
+echo "[dual-tx] tx_lo=$tx_lo rf_bandwidth=$tx_rf_bw sample_rate=$RM_RADIO_SAMPLE_RATE"
 echo "[dual-tx] broadcast TX=$BROADCAST_TX_URI freq=$broadcast_freq attenuation=$BROADCAST_TX_ATTENUATION_DB dB rf_port=$BROADCAST_TX_RF_PORT"
 echo "[dual-tx] interference TX=$INTERFERENCE_TX_URI freq=$interference_freq bw=$interference_bw attenuation=$INTERFERENCE_TX_ATTEND_GR dB rf_port=$INTERFERENCE_TX_RF_PORT"
 echo "[dual-tx] logs=$LOG_DIR"
@@ -92,8 +98,8 @@ if [[ "$RM_RADIO_IIO_PREINIT" == "true" ]]; then
   # shellcheck disable=SC1091
   source "$RM_RADIO_WS/apps/common/iio_init.sh"
   tx_preinit_mode="$(ad9361_tx_preinit_mode "$RM_RADIO_SAMPLE_RATE")"
-  init_ad9361_tx "$BROADCAST_TX_URI" "$broadcast_freq" 540000 "$BROADCAST_TX_ATTENUATION_DB" "$BROADCAST_TX_RF_PORT" "$RM_RADIO_SAMPLE_RATE" "$tx_preinit_mode" 2>>"$LOG_DIR/broadcast_tx_iio_init.log"
-  init_ad9361_tx "$INTERFERENCE_TX_URI" "$interference_freq" "$interference_bw" "$INTERFERENCE_TX_ATTEND_GR" "$INTERFERENCE_TX_RF_PORT" "$RM_RADIO_SAMPLE_RATE" "$tx_preinit_mode" 2>>"$LOG_DIR/interference_tx_iio_init.log"
+  init_ad9361_tx "$BROADCAST_TX_URI" "$tx_lo" "$tx_rf_bw" "$BROADCAST_TX_ATTENUATION_DB" "$BROADCAST_TX_RF_PORT" "$RM_RADIO_SAMPLE_RATE" "$tx_preinit_mode" 2>>"$LOG_DIR/broadcast_tx_iio_init.log"
+  init_ad9361_tx "$INTERFERENCE_TX_URI" "$tx_lo" "$tx_rf_bw" "$INTERFERENCE_TX_ATTEND_GR" "$INTERFERENCE_TX_RF_PORT" "$RM_RADIO_SAMPLE_RATE" "$tx_preinit_mode" 2>>"$LOG_DIR/interference_tx_iio_init.log"
 fi
 
 build_broadcast_setters_json() {

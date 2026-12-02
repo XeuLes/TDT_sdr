@@ -35,6 +35,7 @@ let formDefaultsLoaded = false;
 let broadcastAutoChangeBusy = false;
 
 const defaultTxAttenuation = { broadcast: 60, interference: 60 };
+const defaultTxSampleRate = 4000000;
 const rfPorts = { broadcast: "A", interference: "A" };
 const fourSdrRoles = [
   ["broadcast_tx", "信息波 TX", "broadcastTxUri", "broadcastTxStatus"],
@@ -88,7 +89,7 @@ function boolText(value) { return value ? "是" : "否"; }
 
 /* ---------- TX-only link state ---------- */
 function collectState() {
-  const txSampleRate = intValue("fourTxSampleRate", 1000000);
+  const txSampleRate = intValue("fourTxSampleRate", defaultTxSampleRate);
   const broadcast = { ...(broadcastData || {}) };
   broadcast.auto_change_data = $("broadcastAutoChange").checked;
   return {
@@ -131,7 +132,7 @@ function applyServerDefaults(state) {
   $("broadcastTxAttenuation").value = String(broadcast.attenuation_db ?? defaultTxAttenuation.broadcast);
   $("interferenceTxAttenuation").value = String(interference.attenuation_db ?? defaultTxAttenuation.interference);
   $("fourTxSampleRate").value = String(
-    interference.sample_rate ?? broadcast.sample_rate ?? 1000000
+    interference.sample_rate ?? broadcast.sample_rate ?? defaultTxSampleRate
   );
   formDefaultsLoaded = true;
 }
@@ -281,7 +282,7 @@ function renderWave(wave) {
   if (wave === "broadcast") {
     const autoChange = $("broadcastAutoChange").checked;
     $("broadcastAutoChangeLabel").classList.toggle("active", autoChange);
-    metrics.innerHTML = metric("频点", `${$("side").value === "blue" ? "433.92" : "433.20"} MHz`)
+    metrics.innerHTML = metric("信号中心", `${$("side").value === "blue" ? "433.92" : "433.20"} MHz`)
       + metric("PID", running ? st.pid ?? "—" : "—")
       + metric("命令", (broadcastData?.enabled_cmds || cmdList.map(c=>c[0])).length + (autoChange ? " 项 · 自动变化" : " 项"))
       + metric("供样 / Underflow", underflow, underflowKind);
